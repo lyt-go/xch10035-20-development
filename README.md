@@ -71,6 +71,69 @@ npm run dev
 | 应急救护 | `emergency_rescue` | 救护记录 | 救护编号、古树编号、受灾类型 |
 | 保护档案 | `archive_report` | 档案记录 | 档案编号、古树编号、档案类型 |
 
+## 养护费用对账（按实施事项导出验收差额）
+
+养护方案原来只能导出当前经费预算，缺少对应验收版本的差额凭据。系统新增
+**养护费用对账件**能力（独立于 20 个通用模块，数据存于本库 `reconcile_state` 表，
+不改变模块计数与运营概览）：
+
+- 领域逻辑：`backend/app/services/reconcile.py`
+- 接口路由：`backend/app/routers/reconcile.py`
+- 前端工作台：`frontend/src/views/ReconcileView.vue`（侧边栏「养护对账」，
+  养护方案页头部「养护费用对账件」可跳转）
+- 端到端场景测试：`backend/tests/test_reconcile.py`（15 个用例）
+- 场景办结脚本：`cd backend && .venv/bin/python scripts/replay_reconcile_scenario.py`
+
+### 业务规则
+
+1. 对账件只计算**被选择方案 / 实施事项实际采用的已核验支出**：
+   其他古树的发票（如 TREE-0003 的 INV-2026-1103）与已退回费用
+   （如 INV-2026-1104，90 元）一律不计。
+2. 对账件导出时冻结预算、明细与差额（快照）。已入卷件再次下载仍保留当时差额，
+   后补金额以单独补档件体现，绝不回写旧件。
+3. 档案审核通过即对该验收事项作**入卷登记**并同步一条 `archive_report`
+   档案记录；一笔实支在同一验收只能被采用/入卷一次（支出上记录
+   `doc_id/filing_id`，重复审核、重复勾入、跨件重复入卷都会被拒绝）。
+4. 原养护方案可查「截至哪笔支出已经入卷」：
+   `GET /api/conserve_plan/{plan_id}/reconciliation` 返回 `filed_through`
+   与累计入卷额。
+5. 首件审核中验收范围又并入新支出时，系统给出两条路径并推荐分次办结：
+   - **先结原文件再收补档（推荐）**：首件 DZ-2026-0001 按 700 元冻结范围入卷
+     （差额 200 永久保留）→ 240 元垫付导出补档件 DZ-2026-0002 并入卷；
+     最终实际入卷 **940 元**，首件仍可核对原差额 **200 元**。
+   - **等合并范围统一回执**：按当前 940 元导出合并件一次入卷；在审首件保留
+     200 元历史快照且不得再重复入卷。
+
+### 种子场景（每个测试库 / 新运行库自动就绪）
+
+- 养护方案 `CONS-900`（TREE-0002 国槐），经费预算 **900 元**；
+- 验收事项 `YS-2026-0001`；原已核验勾入支出 INV-2026-1101（420）+
+  INV-2026-1102（280）= **700 元**；
+- 首件对账 `DZ-2026-0001`：预算 900、支出 700、差额 **200**，状态**审核中**；
+- 垫付 `ADV-2026-1105` **240 元**：复核通过并由经办人孙经办勾入同一验收；
+- 干扰项：TREE-0003 发票 360 元、本树已退回费用 90 元。
+
+### 主要接口
+
+| 方法与路径 | 作用 |
+| --- | --- |
+| `GET /api/reconcile/scenario` | 完整场景：方案、验收、支出、对账件、入卷、汇总与办理建议 |
+| `GET /api/reconcile/acceptances` / `/{id}` | 验收事项与实时派生视图（冲突、入卷进度、工作流） |
+| `GET/POST /api/reconcile/expenditures` | 支出凭据查询 / 登记（兼容 `{values:{...}}` 与扁平字段） |
+| `POST /api/reconcile/expenditures/{id}/actions` | `复核通过` / `退回` / `勾入验收` / `取消勾入` |
+| `POST /api/reconcile/acceptances/{id}/include` | 经办人批量勾入（校验古树/方案归属与重复采用） |
+| `GET /api/conserve_plan/{plan_id}/reconciliation` | 从养护方案查入卷进度 |
+| `GET /api/reconciliations` | 对账件列表（别名 `/api/reconcile/docs` 等） |
+| `POST /api/reconciliations/export` | 按范围导出快照件（`mode=current|supplement|merged`，可传 `expenditure_ids`） |
+| `POST /api/reconciliations/supplement` | 对未入卷已核验支出导出后补件 |
+| `GET /api/reconciliations/{id}` | 对账件快照详情（含实时参照与明细状态） |
+| `GET /api/reconciliations/{id}/download?format=txt|csv|json` | 下载对账件（数字取冻结快照，CSV 带 BOM） |
+| `POST /api/reconciliations/{id}/actions` | 档案动作 `审核通过` / `退回`；通过即入卷登记 |
+| `GET /api/reconcile/filings` | 入卷登记列表 |
+
+动作接口沿用全站约定：业务失败返回 HTTP 200 与 `{ok:false,message}`，
+资源不存在返回 404。
+
 ## 约定
 
 - 全部模块共享`frontend/src/views/WorkbenchView.vue|tsx`和一套资源路由。
